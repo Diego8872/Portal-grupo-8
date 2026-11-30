@@ -12,7 +12,7 @@ def get_client():
 def pdf_to_base64(file_bytes: bytes) -> str:
     return base64.standard_b64encode(file_bytes).decode("utf-8")
 
-def _llamar_claude(system_prompt: str, user_prompt: str, pdfs: list, modelo: str = "claude-sonnet-4-5-20250929", max_tokens: int = 8192) -> str:
+def _llamar_claude(system_prompt: str, user_prompt: str, pdfs: list, modelo: str = "claude-sonnet-5-5", max_tokens: int = 8192) -> str:
     client = get_client()
     content = []
     for pdf in pdfs:
