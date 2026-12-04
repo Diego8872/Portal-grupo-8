@@ -17,3 +17,5 @@ anthropic
 pymupdf
 beautifulsoup4
 msoffcrypto-tool
+pytesseract
+pdf2image
