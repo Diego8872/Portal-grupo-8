@@ -8,7 +8,8 @@ import streamlit as st
 st.set_page_config(
     page_title="Grupo 8 · Interlog",
     page_icon="🔷",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
 TZ = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -338,12 +339,19 @@ button[data-testid="stBaseButton-pillsActive"] {
 .group-count { color: #8fb0b8; font-weight: 500; }
 
 /* Tarjetas: toda la tarjeta es clickeable (botón transparente encima) */
-[class*="st-key-card_"] { position: relative; }
-[class*="st-key-card_"] [data-testid="stButton"] { position: absolute; inset: 0; z-index: 2; }
+[class*="st-key-card_"] { position: relative; height: var(--g8h); min-height: var(--g8h); flex: none; box-sizing: border-box; }
+:root { --g8h: 205px; }
+@media (max-width: 1649px) { :root { --g8h: 220px; } }
+@media (max-width: 1499px) { :root { --g8h: 240px; } }
+@media (max-width: 1399px) { :root { --g8h: 262px; } }
+@media (max-width: 1249px) { :root { --g8h: 298px; } }
+@media (max-width: 1099px) { :root { --g8h: 380px; } }
+[class*="st-key-card_"] > [data-testid="stElementContainer"]:last-child { position: absolute; inset: 0; z-index: 2; height: 100% !important; width: 100%; }
+[class*="st-key-card_"] [data-testid="stButton"] { height: 100%; width: 100%; }
 [class*="st-key-card_"] [data-testid="stButton"] button { width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .g8card {
     display: flex; flex-direction: column; gap: 8px; box-sizing: border-box;
-    padding: 16px; min-height: __MINH__px; border-radius: 12px;
+    padding: 16px; height: var(--g8h); border-radius: 12px;
     background: #112f38; border: 1px solid #1f4a56; transition: border-color .15s, transform .15s;
 }
 [class*="st-key-card_"]:hover .g8card { border-color: #3fc7d9 !important; transform: translateY(-2px); }
@@ -353,8 +361,10 @@ button[data-testid="stBaseButton-pillsActive"] {
 .g8rev { font-size: 11px; font-weight: 600; color: #f4c95d; border: 1px solid #f4c95d; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
 .g8name { font-size: 15px; font-weight: 600; color: #ffffff; line-height: 1.3; }
 .g8desc { font-size: 12.5px; line-height: 1.45; color: #9ab8bf; }
+.g8go { margin-top: auto; padding-top: 6px; font-size: 12px; font-weight: 600; color: #3fc7d9; transition: letter-spacing .15s; }
+[class*="st-key-card_"]:hover .g8go { letter-spacing: .02em; }
 </style>
-""".replace("__MINH__", "175"), unsafe_allow_html=True)
+""", unsafe_allow_html=True)
 
 st.markdown(f"<style>{css_lateral}</style>", unsafe_allow_html=True)
 
@@ -450,6 +460,7 @@ for cliente, color in CLIENTES.items():
                         <div class="g8top"><span class="g8tag" style="color:{color}">{html.escape(item['tag'])}</span>{review}</div>
                         <div class="g8name">{html.escape(item['name'])}</div>
                         <div class="g8desc">{html.escape(item['desc'])}</div>
+                        <div class="g8go">Acceder a la herramienta →</div>
                     </div>
                     """, unsafe_allow_html=True)
                     if st.button(f"Abrir {item['name']}", key=f"btn_{item['page']}", use_container_width=True):
