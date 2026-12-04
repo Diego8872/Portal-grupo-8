@@ -224,6 +224,13 @@ projects = [
         "desc": "Control del PD de INAL (345, Autorización y Aviso) contra factura, BL/CRT, COA y packing list. Genera un Excel con el resultado.",
         "page": "pages/21_Corrector_INAL_Coca.py"
     },
+    {
+        "icon": "📑",
+        "name": "Corrector Docs Coca",
+        "tag": "Auditoría",
+        "desc": "Control de los documentos de importación de Coca-Cola: transporte (BL, CRT o guía aérea), factura, packing list, COA y certificado de origen (NALADISA o Mercosur). Genera un Excel con ✔/✘ y el motivo.",
+        "page": "pages/23_Corrector_Docs_Coca.py"
+    },
 ]
 
 coming_soon = []
