@@ -65,7 +65,7 @@ def leer_ocr(data: bytes) -> str:
 def _item(mat, desc, qty, unit, total, nro, fecha, po=None):
     d = re.sub(r"\s+", " ", desc).strip() if desc else None
     return dict(material=int(mat), descripcion=d or None, cantidad=qty, unitario=unit, total=total,
-                factura=nro, fecha=fecha, po=str(po) if po else None)
+                factura=nro, fecha=fecha, po=norm_po(po))
 
 
 def parse_givaudan(t):
@@ -262,13 +262,23 @@ def leer_facturas(archivos):
     return items, avisos
 
 
+def norm_po(x):
+    """PO como texto de 10 dígitos: tolera espacios, números con decimales o texto alrededor."""
+    if x is None:
+        return None
+    if isinstance(x, (int, float)):
+        x = str(int(x))
+    m = re.search(r"\d{10}", str(x).replace(" ", "").replace("\xa0", ""))
+    return m.group(0) if m else None
+
+
 def leer_prearmado(data):
     ws = openpyxl.load_workbook(io.BytesIO(data), data_only=True).active
     filas = []
     for r in ws.iter_rows(min_row=2, values_only=True):
         if r[2] in (None, ""):
             continue
-        filas.append(dict(po=r[0], d=str(r[1]).strip(), material=int(float(r[2])),
+        filas.append(dict(po=norm_po(r[0]), d=str(r[1]).strip(), material=int(float(r[2])),
                           vendedor=r[3], exp=str(r[4] or "").strip()))
     return filas
 
@@ -296,13 +306,20 @@ def armar_lote(plantilla, pre, ncm, facturas):
     for p in pre:
         mat = p["material"]
         etiqueta = f"Material {mat} ({p['d']})"
-        cand = [f for f in pendientes if f["material"] == mat]
-        f = next((x for x in cand if x["po"] and str(x["po"]) == str(p["po"])), None)
-        if f is None and cand:
-            f = cand[0]
-            if len(cand) > 1 or (f["po"] and str(f["po"]) != str(p["po"])):
-                avisos.append(f"{etiqueta}: no se pudo emparejar por PO ({p['po']}); se tomó la factura "
-                              f"{f['factura']} (PO {f['po'] or 'no leído'}). Verificar.")
+        po = norm_po(p["po"])
+        f = next((x for x in pendientes if x["material"] == mat and po and x["po"] == po), None)
+        if f is None and po:
+            # el material no figura con ese PO: se busca por PO
+            f = next((x for x in pendientes if x["po"] == po), None)
+            if f is not None:
+                avisos.append(f"{etiqueta}: no se encontró el material en las facturas; se identificó por PO {po} "
+                              f"(factura {f['factura']}, material en la factura: {f['material']}). Verificar.")
+        if f is None:
+            cand = [x for x in pendientes if x["material"] == mat]
+            if cand:
+                f = cand[0]
+                avisos.append(f"{etiqueta}: el PO {po or 'del pre armado'} no coincide con ninguna factura; "
+                              f"se tomó la factura {f['factura']} (PO {f['po'] or 'no leído'}) por el material. Verificar.")
         if f is not None:
             pendientes.remove(f)
 
