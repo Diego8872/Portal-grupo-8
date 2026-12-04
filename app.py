@@ -262,6 +262,10 @@ html, body, [class*="css"], .stApp { font-family: 'Inter', system-ui, sans-serif
 
 [data-testid="stHeader"] { background: transparent !important; }
 [data-testid="stToolbar"] { visibility: hidden !important; }
+[data-testid="stExpandSidebarButton"] { visibility: visible !important; }
+[data-testid="stExpandSidebarButton"] * { visibility: visible !important; }
+[data-testid="stExpandSidebarButton"] svg, [data-testid="stExpandSidebarButton"] span { color: #3fc7d9 !important; }
+[data-testid="stSidebarCollapseButton"] { display: none !important; }
 [data-testid="stDecoration"] { display: none !important; }
 a[href*="github.com"] { display: none !important; }
 
