@@ -30,6 +30,19 @@ MESES = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
          "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
 
 
+def _buscar(pat, t, flags=re.M):
+    m = re.search(pat, t, flags)
+    return m
+
+
+def _fecha(m, orden="dmy"):
+    """m: match con 3 grupos numéricos. orden: 'dmy' (día/mes/año) o 'mdy' (mes/día/año). None si no hay match."""
+    if not m:
+        return None
+    a, b, c = m.group(1), m.group(2), m.group(3)
+    return fecha_ddmmyyyy(a, b, c) if orden == "dmy" else fecha_ddmmyyyy(b, a, c)
+
+
 def leer_texto(data: bytes) -> str:
     out = []
     with pdfplumber.open(io.BytesIO(data)) as pdf:
@@ -38,30 +51,41 @@ def leer_texto(data: bytes) -> str:
     return "\n".join(out)
 
 
-def _item(mat, desc, qty, unit, total, nro, fecha):
-    return dict(material=int(mat), descripcion=re.sub(r"\s+", " ", desc).strip(),
-                cantidad=qty, unitario=unit, total=total, factura=nro, fecha=fecha)
+def leer_ocr(data: bytes) -> str:
+    """Para PDF escaneados (sin texto). Requiere tesseract y poppler en el servidor."""
+    try:
+        import pytesseract
+        from pdf2image import convert_from_bytes
+        return "\n".join(pytesseract.image_to_string(im, config="--psm 6")
+                         for im in convert_from_bytes(data, dpi=300))
+    except Exception:
+        return ""
+
+
+def _item(mat, desc, qty, unit, total, nro, fecha, po=None):
+    d = re.sub(r"\s+", " ", desc).strip() if desc else None
+    return dict(material=int(mat), descripcion=d or None, cantidad=qty, unitario=unit, total=total,
+                factura=nro, fecha=fecha, po=str(po) if po else None)
 
 
 def parse_givaudan(t):
-    m = re.search(r"Number\s+Date\s+Page\s*\n\s*(\d+)\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})", t)
-    nro = m.group(1)
-    fecha = fecha_ddmmyyyy(m.group(2), MESES[m.group(3).lower()], m.group(4))
+    m = _buscar(r"Number\s+Date\s+Page\s*\n\s*(\d+)\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})", t)
+    nro = m.group(1) if m else None
+    fecha = fecha_ddmmyyyy(m.group(2), MESES[m.group(3).lower()], m.group(4)) if m else None
     items = []
-    # renglón: material  cantidad KG  precio  importe
     for mm in re.finditer(r"^\s*(\d{7})\s+([\d.,]+)\s*KG\s+([\d.,]+)\s+([\d.,]+)\s*$", t, re.M):
         resto = t[mm.end():]
         d = re.search(r"Sales number:[^\n]*\n(.*?)Custom Tariff", resto, re.S)
-        desc = d.group(1) if d else ""
-        items.append(_item(mm.group(1), desc, num_eu(mm.group(2)), num_eu(mm.group(3)),
-                           num_eu(mm.group(4)), nro, fecha))
+        previo = re.findall(r"^\s*\d+\s*/\s*\d+\s*/\s*\d+\s+\d{1,2}\s+\w{3}\s+\d{4}\s+(\d{10})", t[:mm.start()], re.M)
+        items.append(_item(mm.group(1), d.group(1) if d else None, num_eu(mm.group(2)), num_eu(mm.group(3)),
+                           num_eu(mm.group(4)), nro, fecha, previo[-1] if previo else None))
     return items
 
 
 def parse_apopka(t):
-    nro = re.search(r"Invoice Number\s+(\d+)", t).group(1)
-    f = re.search(r"Invoice Date\s+(\d{2})\.(\d{2})\.(\d{4})", t)
-    fecha = fecha_ddmmyyyy(f.group(1), f.group(2), f.group(3))
+    n = _buscar(r"Invoice Number\s+(\d+)", t)
+    nro = n.group(1) if n else None
+    fecha = _fecha(_buscar(r"Invoice Date\s+(\d{2})\.(\d{2})\.(\d{4})", t))
     lineas = t.split("\n")
     items, vistos = [], set()
     pat = re.compile(r"^\s*(\d{7})\s+(\d{7})\s+(.+?)\s+(\d+)\s+([\d,.]+)\s+([\d,.]+)\s+KG\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s*$")
@@ -69,65 +93,76 @@ def parse_apopka(t):
         m = pat.match(ln)
         if not m:
             continue
-        desc = [m.group(3)]
-        for nx in lineas[i + 1:i + 4]:
-            s = nx.strip()
-            if not s or re.fullmatch(r"[\d\s]+", s) or s.startswith("PO#"):
+        desc, po = [m.group(3)], None
+        cortar = False
+        for nx in lineas[i + 1:i + 7]:
+            s_ = nx.strip()
+            pm = re.search(r"PO#\s*(\d{10})", s_)
+            if pm:
+                po = pm.group(1)
+                cortar = True
+            if not cortar and s_ and not re.fullmatch(r"[\d\s]+", s_):
+                desc.append(s_)
+            elif s_ and re.fullmatch(r"[\d\s]+", s_) and not po:
+                cortar = True
+            if pat.match(nx):
                 break
-            desc.append(s)
         clave = (m.group(2), nro)
         if clave in vistos:
             continue
         vistos.add(clave)
         items.append(_item(m.group(2), " ".join(desc), num_us(m.group(5)), num_us(m.group(8)),
-                           num_us(m.group(9)), nro, fecha))
+                           num_us(m.group(9)), nro, fecha, po))
     return items
 
 
 def parse_stepan(t):
-    nro = re.search(r"Invoice N\S*\s+(\d+)", t).group(1)
-    f = re.search(r"Invoice Date:\s*(\d{2})/(\d{2})/(\d{4})", t)  # MM/DD/YYYY
-    fecha = fecha_ddmmyyyy(f.group(2), f.group(1), f.group(3))
+    n = _buscar(r"Invoice N\S*\s+(\d+)", t)
+    nro = n.group(1) if n else None
+    fecha = _fecha(_buscar(r"Invoice Date:\s*(\d{2})/(\d{2})/(\d{4})", t), "mdy")
+    po = _buscar(r"ORDER REF:\s*(\d{10})", t)
     items = []
     for m in re.finditer(r"^\s*\d+\s+(.+?)\s+(\d{7})\s+([\d,]+)\s+([\d.]+)\s*/KG\s+([\d,]+\.\d+)\s*$", t, re.M):
-        resto = t[m.end():]
-        mat = re.search(r"^\s*(\d{7})\.", resto, re.M)
+        mat = re.search(r"^\s*(\d{7})\.", t[m.end():], re.M)
         if not mat:
             continue
         items.append(_item(mat.group(1), m.group(1), num_us(m.group(3)), num_us(m.group(4)),
-                           num_us(m.group(5)), nro, fecha))
+                           num_us(m.group(5)), nro, fecha, po.group(1) if po else None))
     return items
 
 
 def parse_cvista(t):
-    h = re.search(r"^\s*(\d+)\s+(\d{2})/(\d{2})/(\d{4})\s+(\d+)\s*$", t, re.M)  # SO  fecha  invoice
-    nro = h.group(5)
-    fecha = fecha_ddmmyyyy(h.group(3), h.group(2), h.group(4))
+    h = _buscar(r"^\s*(\d+)\s+(\d{2})/(\d{2})/(\d{4})\s+(\d+)\s*$", t)  # SO  fecha  invoice
+    nro = h.group(5) if h else None
+    fecha = fecha_ddmmyyyy(h.group(3), h.group(2), h.group(4)) if h else None
+    po = _buscar(r"^\s*(\d{10})\s+.*Net\s*\d+", t)
     items = []
     for m in re.finditer(r"^\s*\S+\s+(.+?)\s+\S+\s+([\d,.]+)\s+KG\s+\$([\d,.]+)\s+\$([\d,.]+)\s*$", t, re.M):
         mat = re.search(r"Cust\. Item No:\s*(\d{7})", t[m.end():])
         if not mat:
             continue
         items.append(_item(mat.group(1), m.group(1), num_us(m.group(2)), num_us(m.group(3)),
-                           num_us(m.group(4)), nro, fecha))
+                           num_us(m.group(4)), nro, fecha, po.group(1) if po else None))
     return items
 
 
 def parse_ungerer(t):
-    nro = re.search(r"^\s*(\d{5,8})\s*$", t, re.M).group(1)
-    f = re.search(r"(\d{2})/(\d{2})/(\d{4})\s+OCEAN", t)  # MM/DD/YYYY
-    fecha = fecha_ddmmyyyy(f.group(2), f.group(1), f.group(3))
+    n = _buscar(r"^\s*(\d{5,8})\s*$", t)
+    nro = n.group(1) if n else None
+    fecha = _fecha(_buscar(r"(\d{2})/(\d{2})/(\d{4})\s+OCEAN", t), "mdy")
+    po = _buscar(r"PO:\s*(\d{10})", t)
     items = []
     for m in re.finditer(r"^\s*([\d,.]+)\s+(\d{7})\s+(.+?)\s+\d+X[\d.]+\s*KG\s*/?\s+\$([\d,.]+)\s*KG\s+\$([\d,.]+)\s*$", t, re.M):
         items.append(_item(m.group(2), m.group(3), num_us(m.group(1)), num_us(m.group(4)),
-                           num_us(m.group(5)), nro, fecha))
+                           num_us(m.group(5)), nro, fecha, po.group(1) if po else None))
     return items
 
 
 def parse_berje(t):
-    nro = re.search(r"Order #\s*No:\s*(\S+)", t).group(1)
-    f = re.search(r"Invoice Date:\s*(\d{1,2})/(\d{1,2})/(\d{4})", t)  # M/D/YYYY
-    fecha = fecha_ddmmyyyy(f.group(2), f.group(1), f.group(3))
+    n = _buscar(r"Order #\s*No:\s*(\S+)", t)
+    nro = n.group(1) if n else None
+    fecha = _fecha(_buscar(r"Invoice Date:\s*(\d{1,2})/(\d{1,2})/(\d{4})", t), "mdy")
+    po = _buscar(r"^\s*(\d{10})\s+.*(?:OCEAN|AIR)", t)
     lineas = t.split("\n")
     items = []
     for i, ln in enumerate(lineas):
@@ -135,7 +170,40 @@ def parse_berje(t):
         if m:
             desc = next((x.strip() for x in lineas[i + 1:i + 4] if x.strip()), "")
             items.append(_item(m.group(1), desc, num_us(m.group(3)), num_us(m.group(4)),
-                               num_us(m.group(5)), nro, fecha))
+                               num_us(m.group(5)), nro, fecha, po.group(1) if po else None))
+    return items
+
+
+def parse_symrise(t):
+    n = _buscar(r"Commercial Invoice\s*-\s*(\d+)", t)
+    nro = n.group(1) if n else None
+    fecha = _fecha(_buscar(r"Invoice Creation Date:\s*(\d{2})/(\d{2})/(\d{4})", t), "mdy")
+    cab = list(re.finditer(r"^\W*\d{2}\s+\d+\s+(.+?)\s+([\d,]*\.?\d+)\s*KG\s*$", t, re.M))
+    items = []
+    for i, m in enumerate(cab):
+        bloque = t[m.end(): cab[i + 1].start() if i + 1 < len(cab) else len(t)]
+        mat = re.search(r"material number:\s*(\d{7})", bloque)
+        if not mat:
+            continue
+        po = re.search(r"Customer PO Number:\s*(\d{10})", bloque)
+        pr = re.search(r"Price\s+([\d,]+\.\d+)\s+USD\s*/\s*([\d,]+)\s*KG\s+([\d,]+\.\d+)\s+USD", bloque)
+        unit = num_us(pr.group(1)) / num_us(pr.group(2)) if pr else None
+        total = num_us(pr.group(3)) if pr else None
+        items.append(_item(mat.group(1), m.group(1), num_us(m.group(2)), unit, total, nro, fecha,
+                           po.group(1) if po else None))
+    return items
+
+
+def parse_kensing(t):
+    n = _buscar(r"Invoice Number\s*-\s*(\d+)", t)
+    nro = n.group(1) if n else None
+    fecha = _fecha(_buscar(r"Invoice Date\s*-\s*(\d{2})/(\d{2})/(\d{4})", t), "mdy")
+    po = _buscar(r"PO No\s*-\s*(\d{10})", t)
+    items = []
+    # ITEM  MATERIAL  DESCRIPCION  CMIR(código Coca)  QTY  UOM  PRECIO UNIT  PRECIO UOM  MONEDA  VALOR
+    for m in re.finditer(r"^\s*\d+\s+\d+\s+(.+?)\s+(\d{7})\s+([\d,.]+)\s+KG\s+([\d,.]+)\s+(\d+)\s*/\s*KG\s+USD\s+([\d,.]+)\s*$", t, re.M):
+        items.append(_item(m.group(2), m.group(1), num_us(m.group(3)), num_us(m.group(4)) / num_us(m.group(5)),
+                           num_us(m.group(6)), nro, fecha, po.group(1) if po else None))
     return items
 
 
@@ -146,7 +214,20 @@ PARSERS = [
     ("Cvista", lambda t: "Cvista" in t, parse_cvista),
     ("Ungerer", lambda t: "UNGERER" in t.upper(), parse_ungerer),
     ("Berje", lambda t: "Berje Inc" in t, parse_berje),
+    ("Symrise", lambda t: "symrise" in t.lower(), parse_symrise),
+    ("Kensing", lambda t: "Kensing" in t, parse_kensing),
 ]
+
+
+def _analizar(t):
+    """Devuelve (proveedor, items, error) para un texto de factura; proveedor None si no se reconoce."""
+    for prov, detecta, parser in PARSERS:
+        if detecta(t):
+            try:
+                return prov, parser(t), None
+            except Exception as e:
+                return prov, [], str(e)
+    return None, [], None
 
 
 def leer_facturas(archivos):
@@ -158,22 +239,26 @@ def leer_facturas(archivos):
         except Exception as e:
             avisos.append(f"{nombre}: no se pudo leer el PDF ({e})")
             continue
-        for prov, detecta, parser in PARSERS:
-            if detecta(t):
-                try:
-                    r = parser(t)
-                except Exception as e:
-                    avisos.append(f"{nombre}: formato {prov} reconocido pero falló la lectura ({e})")
-                    break
-                if not r:
-                    avisos.append(f"{nombre}: formato {prov} reconocido pero no se detectaron artículos")
-                for x in r:
-                    x["archivo"] = nombre
-                    x["proveedor"] = prov
-                items += r
-                break
-        else:
+        prov, r, err = _analizar(t)
+        if not r:  # sin texto útil: probablemente un PDF escaneado -> OCR
+            t2 = leer_ocr(data)
+            if t2.strip():
+                prov2, r2, err2 = _analizar(t2)
+                if r2 or prov is None:
+                    prov, r, err = prov2, r2, err2
+                    if r2:
+                        avisos.append(f"{nombre}: PDF escaneado, leído por OCR. Verificar los datos.")
+        if prov is None:
             avisos.append(f"{nombre}: formato de factura no reconocido (se ignoró)")
+            continue
+        if err:
+            avisos.append(f"{nombre}: formato {prov} reconocido pero falló la lectura ({err})")
+        elif not r:
+            avisos.append(f"{nombre}: formato {prov} reconocido pero no se detectaron artículos")
+        for x in r:
+            x["archivo"] = nombre
+            x["proveedor"] = prov
+        items += r
     return items, avisos
 
 
@@ -203,41 +288,54 @@ def leer_listado(data):
 
 
 def armar_lote(plantilla, pre, ncm, facturas):
-    """Devuelve (bytes del Excel, DataFrame de vista previa, avisos)."""
+    """Una fila por cada fila del pre armado (sin unificar repetidos).
+    Devuelve (bytes del Excel, DataFrame de vista previa, avisos)."""
     avisos = []
-    por_mat = {}
-    for f in facturas:
-        if f["material"] in por_mat:
-            avisos.append(f"Material {f['material']} aparece en más de una factura "
-                          f"({por_mat[f['material']]['factura']} y {f['factura']}): se usó la primera.")
-            continue
-        por_mat[f["material"]] = f
-    usados = set()
+    pendientes = list(facturas)  # cada renglón de factura se usa una sola vez
     filas = []
     for p in pre:
         mat = p["material"]
-        f = por_mat.get(mat)
-        if f is None:
-            avisos.append(f"Material {mat} ({p['d']}) está en el pre armado pero no se encontró en ninguna factura.")
-            continue
-        usados.add(mat)
+        etiqueta = f"Material {mat} ({p['d']})"
+        cand = [f for f in pendientes if f["material"] == mat]
+        f = next((x for x in cand if x["po"] and str(x["po"]) == str(p["po"])), None)
+        if f is None and cand:
+            f = cand[0]
+            if len(cand) > 1 or (f["po"] and str(f["po"]) != str(p["po"])):
+                avisos.append(f"{etiqueta}: no se pudo emparejar por PO ({p['po']}); se tomó la factura "
+                              f"{f['factura']} (PO {f['po'] or 'no leído'}). Verificar.")
+        if f is not None:
+            pendientes.remove(f)
+
         n = ncm.get(mat)
         if n is None or str(n).startswith("#"):
-            avisos.append(f"Material {mat}: sin NCM en el listado de importación.")
-            n = ""
-        if abs(f["cantidad"] * f["unitario"] - f["total"]) > 0.05:
-            avisos.append(f"Material {mat}: cantidad × unitario ({f['cantidad'] * f['unitario']:.4f}) "
-                          f"no coincide con el total de la factura ({f['total']:.2f}).")
+            avisos.append(f"{etiqueta}: sin NCM en el listado de importación; quedó vacío.")
+            n = None
         e = p["exp"].upper()
-        filas.append(dict(B=mat, C=f["descripcion"], D=n, E=f["cantidad"], F=f["unitario"], G=f["total"],
-                          J=1, L=mat, M=f["cantidad"],
-                          N=f"{p['d']}//{f['factura']}//{f['fecha']}",
-                          O=p["exp"] if e.startswith("EX") else None,
-                          P=p["exp"] if e.startswith("CE") else None))
-    for mat, f in por_mat.items():
-        if mat not in usados:
-            avisos.append(f"Material {mat} figura en la factura {f['factura']} pero no está en el pre armado (no se cargó).")
-    filas.sort(key=lambda r: str(r["D"]))
+        base = dict(B=mat, D=n, J=1, L=mat,
+                    O=p["exp"] if e.startswith("EX") else None,
+                    P=p["exp"] if e.startswith("CE") else None)
+        if f is None:
+            avisos.append(f"{etiqueta}: está en el pre armado pero no se encontró en ninguna factura; "
+                          f"se cargó solo lo del pre armado (el resto quedó vacío).")
+            filas.append(dict(base, C=None, E=None, F=None, G=None, M=None, N=p["d"]))
+            continue
+
+        for campo, clave in [("descripción", "descripcion"), ("cantidad", "cantidad"), ("valor unitario", "unitario"),
+                             ("total", "total"), ("número de factura", "factura"), ("fecha", "fecha")]:
+            if f[clave] is None:
+                avisos.append(f"{etiqueta}: no se pudo leer {campo} en {f['archivo']}; quedó vacío.")
+        unit = f["unitario"]
+        if unit is not None and f["cantidad"] is not None and f["total"] is not None \
+                and abs(f["cantidad"] * unit - f["total"]) > 0.05:
+            avisos.append(f"{etiqueta}: discrepancia en el valor unitario de {f['archivo']} (cantidad × unitario = "
+                          f"{f['cantidad'] * unit:,.4f} vs total {f['total']:,.2f}); unitario dejado en blanco.")
+            unit = None
+        filas.append(dict(base, C=f["descripcion"], E=f["cantidad"], F=unit, G=f["total"], M=f["cantidad"],
+                          N=f"{p['d']}//{f['factura'] or ''}//{f['fecha'] or ''}"))
+    for f in pendientes:
+        avisos.append(f"Material {f['material']} figura en la factura {f['factura']} ({f['archivo']}) "
+                      f"pero no está en el pre armado (no se cargó).")
+    filas.sort(key=lambda r: str(r["D"] or ""))
 
     wb = openpyxl.load_workbook(io.BytesIO(plantilla))
     ws = wb.active
@@ -316,7 +414,7 @@ if generar:
             pre = leer_prearmado(f_pre.getvalue())
             ncm = leer_listado(f_list.getvalue())
             data, df, av2 = armar_lote(f_lote.getvalue(), pre, ncm, items)
-            resumen = (pd.DataFrame(items)
+            resumen = (pd.DataFrame(items).fillna({"factura": "", "fecha": ""})
                        .groupby(["archivo", "proveedor", "factura", "fecha"], as_index=False)
                        .agg(articulos=("material", "count"), total=("total", "sum"))
                        if items else pd.DataFrame())
