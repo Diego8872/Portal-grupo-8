@@ -326,8 +326,8 @@ def crear_excel(filas):
             v = r.get(c.column_letter)
             if v is not None:
                 c.value = v
-        ws[f"E{i}"].number_format = "#,##0.###"
-        ws[f"M{i}"].number_format = "#,##0.###"
+        ws[f"E{i}"].number_format = "General"
+        ws[f"M{i}"].number_format = "General"
         ws[f"G{i}"].number_format = "#,##0.00"
     buf = io.BytesIO()
     wb.save(buf)
