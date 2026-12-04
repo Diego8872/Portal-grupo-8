@@ -82,35 +82,37 @@ def parse_givaudan(t):
     return items
 
 
+_CORTE_APOPKA = ("These commodities", "SUBJECT TO", "Confidential", "The Title", "Subtotal", "Grand Total",
+                 "*****", "PRICES SUBJECT", "Commercial Invoice", "Material", "Number")
+
+
 def parse_apopka(t):
     n = _buscar(r"Invoice Number\s+(\d+)", t)
     nro = n.group(1) if n else None
     fecha = _fecha(_buscar(r"Invoice Date\s+(\d{2})\.(\d{2})\.(\d{4})", t))
     lineas = t.split("\n")
-    items, vistos = [], set()
     pat = re.compile(r"^\s*(\d{7})\s+(\d{7})\s+(.+?)\s+(\d+)\s+([\d,.]+)\s+([\d,.]+)\s+KG\s+([\d,.]+)\s+([\d,.]+)\s+([\d,.]+)\s*$")
-    for i, ln in enumerate(lineas):
-        m = pat.match(ln)
-        if not m:
-            continue
-        desc, po = [m.group(3)], None
-        cortar = False
-        for nx in lineas[i + 1:i + 7]:
+    idx = [i for i, ln in enumerate(lineas) if pat.match(ln)]
+    items = []
+    for k, i in enumerate(idx):
+        m = pat.match(lineas[i])
+        fin = idx[k + 1] if k + 1 < len(idx) else len(lineas)
+        bloque = lineas[i + 1:fin]
+        # descripción: líneas siguientes hasta el primer renglón numérico / PO / pie de página
+        desc = [m.group(3)]
+        for nx in bloque[:3]:
             s_ = nx.strip()
-            pm = re.search(r"PO#\s*(\d{10})", s_)
+            if not s_ or re.fullmatch(r"[\d\s]+", s_) or s_.startswith("PO#") or s_.startswith(_CORTE_APOPKA):
+                break
+            desc.append(s_)
+        # el PO puede quedar en la página siguiente (el renglón se corta al cambiar de hoja)
+        po = None
+        for nx in bloque:
+            pm = re.search(r"PO#\s*(\d{10})", nx)
             if pm:
                 po = pm.group(1)
-                cortar = True
-            if not cortar and s_ and not re.fullmatch(r"[\d\s]+", s_):
-                desc.append(s_)
-            elif s_ and re.fullmatch(r"[\d\s]+", s_) and not po:
-                cortar = True
-            if pat.match(nx):
                 break
-        clave = (m.group(2), nro)
-        if clave in vistos:
-            continue
-        vistos.add(clave)
+        # mismo material con distintos PO en una factura: son renglones distintos, no se descartan
         items.append(_item(m.group(2), " ".join(desc), num_us(m.group(5)), num_us(m.group(8)),
                            num_us(m.group(9)), nro, fecha, po))
     return items
@@ -297,7 +299,42 @@ def leer_listado(data):
     return ncm
 
 
-def armar_lote(plantilla, pre, ncm, facturas):
+ENCABEZADOS = ["", "Articulo", "Descripcion", "NCM", "Cantidad", "Unitario", "Total", "Origen", "Proced,",
+               "Unid,Venta", "Marca", "Modelo", "PN", "Marca/Modelo/Otro", "LPCOVUCE0028TXT", "LPCOVUCE0029TXT"]
+ANCHOS = [11.44, 8.0, 44.33, 15.33, 8.55, 8.0, 8.0, 6.78, 7.44, 10.78, 10.44, 8.0, 7.0, 28.11, 17.11, 17.11]
+
+
+def crear_excel(filas):
+    """Genera el LOTE BC US desde cero (misma estructura que la plantilla: hoja Hoja1, columnas A a P)."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.styles.colors import Color
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Hoja1"
+    lado = Side(style="thin")
+    borde = Border(left=lado, right=lado, top=lado, bottom=lado)
+    centro = Alignment(horizontal="center")
+    relleno = PatternFill("solid", fgColor=Color(theme=3, tint=0.7999816888943144))
+    for j, (h, w) in enumerate(zip(ENCABEZADOS, ANCHOS), 1):
+        c = ws.cell(row=1, column=j, value=h or None)
+        c.font, c.fill, c.alignment, c.border = Font(name="Calibri", size=11, bold=True), relleno, centro, borde
+        ws.column_dimensions[c.column_letter].width = w
+    for i, r in enumerate(filas, 2):
+        for j in range(1, 17):
+            c = ws.cell(row=i, column=j)
+            c.font, c.alignment, c.border = Font(name="Calibri", size=11), centro, borde
+            v = r.get(c.column_letter)
+            if v is not None:
+                c.value = v
+        ws[f"E{i}"].number_format = "#,##0.###"
+        ws[f"M{i}"].number_format = "#,##0.###"
+        ws[f"G{i}"].number_format = "#,##0.00"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def armar_lote(pre, ncm, facturas):
     """Una fila por cada fila del pre armado (sin unificar repetidos).
     Devuelve (bytes del Excel, DataFrame de vista previa, avisos)."""
     avisos = []
@@ -354,21 +391,12 @@ def armar_lote(plantilla, pre, ncm, facturas):
                       f"pero no está en el pre armado (no se cargó).")
     filas.sort(key=lambda r: str(r["D"] or ""))
 
-    wb = openpyxl.load_workbook(io.BytesIO(plantilla))
-    ws = wb.active
-    for i, r in enumerate(filas, 2):
-        for k, v in r.items():
-            ws[f"{k}{i}"] = v
-        ws[f"F{i}"].number_format = "General"
-        ws[f"E{i}"].number_format = "#,##0.###"
-        ws[f"M{i}"].number_format = "#,##0.###"
-    buf = io.BytesIO()
-    wb.save(buf)
+    data = crear_excel(filas)
     cols = {"B": "Articulo", "C": "Descripcion", "D": "NCM", "E": "Cantidad", "F": "Unitario", "G": "Total",
             "J": "Unid,Venta", "L": "Modelo", "M": "PN", "N": "Marca/Modelo/Otro",
             "O": "LPCOVUCE0028TXT", "P": "LPCOVUCE0029TXT"}
     df = pd.DataFrame(filas).rename(columns=cols)[list(cols.values())] if filas else pd.DataFrame()
-    return buf.getvalue(), df, avisos
+    return data, df, avisos
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -385,25 +413,21 @@ def nuevo_analisis():
 
 
 st.title("📦 Lote Consolidado")
-st.caption("Completa el LOTE BC US (importación Coca-Cola) desde las facturas, el pre armado y el listado de importación.")
+st.caption("Genera el LOTE BC US (importación Coca-Cola) desde las facturas, el pre armado y el listado de importación.")
 
 referencia = st.text_input("Referencia (nombre del archivo de salida)", key=f"ref_{k}",
                            placeholder="Ej: W41 BC US").strip()
 ref_archivo = re.sub(r'[\\/:*?"<>|]+', "-", referencia)
 
-c1, c2 = st.columns(2)
-with c1:
-    f_lote = st.file_uploader("LOTE BC US (plantilla vacía, Excel)", type=["xlsx"], key=f"lote_{k}")
-with c2:
-    f_pdfs = st.file_uploader("Facturas / Invoices (PDF, varios)", type=["pdf", "PDF"],
-                              accept_multiple_files=True, key=f"pdfs_{k}")
+f_pdfs = st.file_uploader("Facturas / Invoices (PDF, varios)", type=["pdf", "PDF"],
+                          accept_multiple_files=True, key=f"pdfs_{k}")
 c3, c4 = st.columns(2)
 with c3:
     f_pre = st.file_uploader("Pre armado (Excel)", type=["xlsx"], key=f"pre_{k}")
 with c4:
     f_list = st.file_uploader("Listado de importación (Excel)", type=["xlsx", "xlsm"], key=f"list_{k}")
 
-faltan = [n for n, f in [("LOTE BC US", f_lote), ("Pre armado", f_pre), ("Listado de importación", f_list)] if not f]
+faltan = [n for n, f in [("Pre armado", f_pre), ("Listado de importación", f_list)] if not f]
 if not f_pdfs:
     faltan.append("Facturas PDF")
 if not referencia:
@@ -430,7 +454,7 @@ if generar:
             items, av1 = leer_facturas([(f.name, f.getvalue()) for f in f_pdfs])
             pre = leer_prearmado(f_pre.getvalue())
             ncm = leer_listado(f_list.getvalue())
-            data, df, av2 = armar_lote(f_lote.getvalue(), pre, ncm, items)
+            data, df, av2 = armar_lote(pre, ncm, items)
             resumen = (pd.DataFrame(items).fillna({"factura": "", "fecha": ""})
                        .groupby(["archivo", "proveedor", "factura", "fecha"], as_index=False)
                        .agg(articulos=("material", "count"), total=("total", "sum"))
