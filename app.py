@@ -225,6 +225,13 @@ projects = [
         "page": "pages/21_Corrector_INAL_Coca.py"
     },
     {
+        "icon": "📦",
+        "name": "Lote Consolidado",
+        "tag": "Importaciones",
+        "desc": "Armado automático del LOTE BC US de importación Coca-Cola. Cruza facturas PDF, pre armado y listado de importación para completar artículos, NCM, valores y exp. INAL.",
+        "page": "pages/22_Lote_Consolidado.py"
+    },
+    {
         "icon": "📑",
         "name": "Corrector Docs Coca",
         "tag": "Auditoría",
