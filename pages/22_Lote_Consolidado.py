@@ -279,11 +279,14 @@ ref_archivo = re.sub(r'[\\/:*?"<>|]+', "-", referencia)
 c1, c2 = st.columns(2)
 with c1:
     f_lote = st.file_uploader("LOTE BC US (plantilla vacía, Excel)", type=["xlsx"], key=f"lote_{k}")
-    f_pre = st.file_uploader("Pre armado (Excel)", type=["xlsx"], key=f"pre_{k}")
-    f_list = st.file_uploader("Listado de importación (Excel)", type=["xlsx", "xlsm"], key=f"list_{k}")
 with c2:
     f_pdfs = st.file_uploader("Facturas / Invoices (PDF, varios)", type=["pdf", "PDF"],
                               accept_multiple_files=True, key=f"pdfs_{k}")
+c3, c4 = st.columns(2)
+with c3:
+    f_pre = st.file_uploader("Pre armado (Excel)", type=["xlsx"], key=f"pre_{k}")
+with c4:
+    f_list = st.file_uploader("Listado de importación (Excel)", type=["xlsx", "xlsm"], key=f"list_{k}")
 
 faltan = [n for n, f in [("LOTE BC US", f_lote), ("Pre armado", f_pre), ("Listado de importación", f_list)] if not f]
 if not f_pdfs:
