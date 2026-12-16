@@ -1,6 +1,3 @@
-# Página 6 del Portal Grupo 8 — Generador ANMAT Natura
-# Sin set_page_config — lo maneja el portal
-
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -85,11 +82,21 @@ def normalizar_pais(origen_str):
 @st.cache_data
 def cargar_anmat(file_bytes):
     buf = BytesIO(file_bytes)
-    try:
-        df = pd.read_excel(buf, sheet_name='HISTORICO', header=0, engine='pyxlsb')
-    except:
-        buf.seek(0)
-        df = pd.read_excel(buf, sheet_name='HISTORICO', header=0)
+    df = None
+    for _eng in ('pyxlsb', None):
+        try:
+            buf.seek(0)
+            kw = {'engine': _eng} if _eng else {}
+            xl = pd.ExcelFile(buf, **kw)
+            hojas = xl.sheet_names
+            hoja = next((h for h in hojas if h.strip().upper() == 'HISTORICO'), hojas[0])
+            df = pd.read_excel(xl, sheet_name=hoja, header=0)
+            break
+        except Exception:
+            df = None
+    if df is None:
+        raise ValueError('No se pudo leer el archivo ANMAT Histórico')
+    df.columns = [str(c).strip() for c in df.columns]
     df['CM'] = df['CM'].apply(_codigo_str)
 
     # Normalizar nombres de columnas que pueden variar entre archivos
@@ -485,7 +492,7 @@ def _col_avon(df, variantes):
 
 def buscar_avon(mat_code, df_avon):
     mat_str = str(mat_code).strip()
-    col_cm = _col_avon(df_avon, ['CM / ZPAC', 'CM/ZPAC', 'CM/ ZPAC', 'CM /ZPAC'])
+    col_cm = _col_avon(df_avon, ['CM / ZPAC', 'CM/ZPAC', 'CM/ ZPAC', 'CM /ZPAC', 'CM'])
     col_fi = _col_avon(df_avon, ['FI Code Local', 'FI Code', 'FICodeLocal'])
     if col_cm:
         found = df_avon[df_avon[col_cm].apply(_codigo_str) == mat_str]
@@ -493,6 +500,10 @@ def buscar_avon(mat_code, df_avon):
             return found.iloc[0]
     if col_fi:
         found = df_avon[df_avon[col_fi].apply(_codigo_str) == mat_str]
+        if len(found) > 0:
+            return found.iloc[0]
+        found = df_avon[df_avon[col_fi].apply(
+            lambda v: mat_str in [x.strip() for x in re.split(r'[,;/\n]', _codigo_str(v))])]
         if len(found) > 0:
             return found.iloc[0]
     return None
@@ -649,8 +660,8 @@ def buscar_equivalente_en_bases(cod_equiv, df_anmat, df_avon, df_prox, df_fab, d
     avon_row = buscar_avon(cod_equiv, df_avon)
     if avon_row is not None:
         nombre_avon = str(avon_row.get('NOMBRE DE REGISTRO DE PRODUCTO', ''))
-        contenido_avon = str(avon_row.get('CONTENIDO LEGAL', ''))
-        registro_avon = str(avon_row.get('Reg. SP   (Trámite#)\nARGENTINA NATURA', ''))
+        contenido_avon = str(avon_row.get('CONTENIDO LEGAL', avon_row.get('CONTENIDO NETO', '')))
+        registro_avon = str(avon_row.get('Reg. SP   (Trámite#)\nARGENTINA NATURA', avon_row.get('REGISTRO (TRAMITE #)', '')))
         if 'REFIL' in descripcion_pl.upper():
             nombre_avon = nombre_avon + ' (REPUESTO)'
         ncm, _ = buscar_ncm(cod_equiv, df_ncm)
@@ -836,18 +847,19 @@ def procesar_pl(pl, df_anmat, df_avon, df_prox, df_fab, df_ncm):
                                 return str(row[k]).strip()
                     return default
 
-                cm_zpac = _get_avon(avon_row, ['CM / ZPAC', 'CM/ZPAC', ' CM/ZPAC', 'CM/ ZPAC'])
+                cm_zpac = _get_avon(avon_row, ['CM / ZPAC', 'CM/ZPAC', ' CM/ZPAC', 'CM/ ZPAC', 'CM'])
                 fi_code = _get_avon(avon_row, ['FI Code Local', 'FI Code', 'FICodeLocal'])
                 fila['MATERIAL'] = cm_zpac if cm_zpac and cm_zpac != 'nan' else fi_code
 
                 nombre_avon = _get_avon(avon_row, ['NOMBRE DE REGISTRO DE PRODUCTO', 'NOMBRE REGISTRO', 'NOMBRE'])
-                contenido_avon = _get_avon(avon_row, ['CONTENIDO LEGAL', 'CONTENIDO'])
+                contenido_avon = _get_avon(avon_row, ['CONTENIDO LEGAL', 'CONTENIDO NETO', 'CONTENIDO'])
                 registro_avon = _get_avon(avon_row, [
                     'Reg. SP   (Trámite#)\nARGENTINA NATURA',
                     'Reg. SP   (Trámite#)\nNATURA ARG',
                     'Reg. SP (Trámite#)\nARGENTINA NATURA',
                     'Reg. SP   (Tramite#)\nARGENTINA NATURA',
                     'Reg. SP   (Trámite#)\nNATURA ARGENTINA',
+                    'REGISTRO (TRAMITE #)', 'REGISTRO (TRÁMITE #)',
                 ])
 
                 if 'REFIL' in descripcion_pl.upper():
@@ -1710,15 +1722,16 @@ def procesar_fiabila(invoice_rows, pl_rows, coas, df_avon, df_fab, df_ncm):
             return default
 
         nombre = _get_avon(avon_row, ['NOMBRE DE REGISTRO DE PRODUCTO', 'NOMBRE REGISTRO'])
-        contenido = _get_avon(avon_row, ['CONTENIDO LEGAL', 'CONTENIDO'])
+        contenido = _get_avon(avon_row, ['CONTENIDO LEGAL', 'CONTENIDO NETO', 'CONTENIDO'])
         registro = _get_avon(avon_row, [
             'Reg. SP   (Trámite#)\nARGENTINA NATURA',
             'Reg. SP   (Trámite#)\nNATURA ARG',
             'Reg. SP (Trámite#)\nARGENTINA NATURA',
             'Reg. SP   (Tramite#)\nARGENTINA NATURA',
             'Reg. SP   (Trámite#)\nNATURA ARGENTINA',
+                    'REGISTRO (TRAMITE #)', 'REGISTRO (TRÁMITE #)',
         ])
-        elaborador = _get_avon(avon_row, ['ELABORADOR (ORIGEN)', 'ELABORADOR'])
+        elaborador = _get_avon(avon_row, ['ELABORADOR (ORIGEN)', 'ORIGEN/ELABORADOR', 'ELABORADOR'])
 
         # Fabricante: para Fiabila buscar por keyword 'fiabila' en tabla si el match normal falla
         fab, alerta_fab, fab_row = buscar_fabricante(elaborador, cod, df_fab)
