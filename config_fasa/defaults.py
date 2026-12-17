@@ -1,9 +1,21 @@
+import streamlit as st
+
+
+def _secreto(clave, defecto=""):
+    """Lee un dato desde Streamlit Secrets (seccion [fasa]).
+    Si no existe, devuelve un valor vacio para que la app no se rompa."""
+    try:
+        return st.secrets["fasa"][clave]
+    except Exception:
+        return defecto
+
+
 EMPRESAS = {
     "FINNING SOLUCIONES MINERAS SA": "30-68153032-7",
     "FINNING ARGENTINA SOCIEDAD ANO": "30-64722711-9",
 }
-DESPACHANTE = "MINOYETTI FEDERICO"
-CUIT_DESPACHANTE = "20-22824212-9"
+DESPACHANTE = _secreto("despachante")
+CUIT_DESPACHANTE = _secreto("cuit_despachante")
 REGIMENES = ["IC04", "IC06", "IDA4", "OTRO"]
 # Aduanas: nombre -> código numérico tal como figura en la solapa
 # Carátula del DI (columna ADUANA, ej. "001 - BS.AS.(CAPITAL)"). El
