@@ -1332,7 +1332,7 @@ def validar_config_vs_caratula(caratula: dict, config: dict) -> list:
     solapa Carátula del DI — comparación por substring en ambos sentidos
     (tolerante a que la Carátula traiga el código + descripción completa,
     ej. "001 - BS.AS.(CAPITAL)" vs el nombre corto seleccionado en
-    pantalla). El Despachante (fijo, MINOYETTI FEDERICO) también se
+    pantalla). El Despachante (fijo, tomado de Secrets) también se
     valida de la misma forma, vía su nombre y CUIT.
 
     Pensado para cuando este corrector se use con despachos de otros
