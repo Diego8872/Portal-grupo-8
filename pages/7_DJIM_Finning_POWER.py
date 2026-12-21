@@ -8,7 +8,6 @@ import datetime
 from io import BytesIO
 from bs4 import BeautifulSoup
 from paises import PAISES
-from config_fasa.defaults import CUIT_DESPACHANTE
 
 st.markdown("""
 <style>
@@ -309,7 +308,7 @@ def parsear_di(text):
         datos['cuit_importador'] = ''
         datos['cuit_comprador'] = ''
 
-    datos['cuit_despachante'] = cuits[1] if len(cuits) >= 2 else CUIT_DESPACHANTE
+    datos['cuit_despachante'] = cuits[1] if len(cuits) >= 2 else '20-22824212-9'
     if len(cuits) < 2:
         alertas.append("⚠️ No se encontró CUIT del despachante. Se usará el valor por defecto.")
 
@@ -772,7 +771,7 @@ def parsear_facturas_streaming(fc_files, n_engines):
             text_total = "\n".join(texto_paginas)
 
         text_upper = text_total.upper()
-        for m in re.finditer(r'\bENGINE\b', text_upper):
+        for m in re.finditer(r'\bENG(?:INE)?\b', text_upper):
             if len(motores) >= n_engines:
                 break
             ventana = text_upper[m.end():m.end() + 400]
