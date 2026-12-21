@@ -8,6 +8,7 @@ import datetime
 from io import BytesIO
 from bs4 import BeautifulSoup
 from paises import PAISES
+from config_fasa.defaults import CUIT_DESPACHANTE
 
 st.markdown("""
 <style>
@@ -308,7 +309,7 @@ def parsear_di(text):
         datos['cuit_importador'] = ''
         datos['cuit_comprador'] = ''
 
-    datos['cuit_despachante'] = cuits[1] if len(cuits) >= 2 else '20-22824212-9'
+    datos['cuit_despachante'] = cuits[1] if len(cuits) >= 2 else CUIT_DESPACHANTE
     if len(cuits) < 2:
         alertas.append("⚠️ No se encontró CUIT del despachante. Se usará el valor por defecto.")
 
