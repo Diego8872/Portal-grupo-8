@@ -233,6 +233,14 @@ projects = [
         "desc": "Armado de la Auditoría Coca-Cola (IMPO y EXPO) desde los Excel del Sidom. Alerta las facturas truncadas y marca los casos para revisar.",
         "page": "pages/24_Auditoria_Coca.py"
     },
+    {
+        "icon": "🌍",
+        "name": "Comparador CO Mercosur-UE",
+        "tag": "Importaciones",
+        "client": "General / Transversales",
+        "desc": "Compara por operación cuánto se paga a Régimen General y con CO del acuerdo Mercosur-UE. Subí los Excel DI y descargá el resumen con el ahorro.",
+        "page": "pages/25_Comparador_CO_UE.py"
+    },
 ]
 
 
