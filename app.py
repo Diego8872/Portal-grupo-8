@@ -225,6 +225,14 @@ projects = [
         "desc": "Control de los documentos de importación de Coca-Cola: transporte (BL, CRT o guía aérea), factura, packing list, COA y certificado de origen (NALADISA o Mercosur). Genera un Excel con ✔/✘ y el motivo.",
         "page": "pages/23_Corrector_Docs_Coca.py"
     },
+    {
+        "icon": "📋",
+        "name": "Auditoría Coca",
+        "tag": "Auditoría",
+        "client": "Coca-Cola",
+        "desc": "Armado de la Auditoría Coca-Cola (IMPO y EXPO) desde los Excel del Sidom. Alerta las facturas truncadas y marca los casos para revisar.",
+        "page": "pages/24_Auditoria_Coca.py"
+    },
 ]
 
 
