@@ -117,12 +117,12 @@ def procesar_di(fuente, nombre, arancel):
         importe_te = _num(te["IMPORTE"]) if te else 0.0
         der_rg = _num(der["IMPORTE"]) if der else 0.0
 
-        pct_imp, fijos, detalle = 0.0, 0.0, []
+        imp, fijos = {}, 0.0
         for l in otros:
             pct, base = _num(l["PORCENTAJE"]) / 100, _num(l["BASE IMPONIBLE"])
+            cod = str(l["CONCEPTO"]).split(" - ")[0].strip()
             if pct:
-                pct_imp += pct
-                detalle.append(f"{l['CONCEPTO']} {pct:.4%}")
+                imp[cod] = (str(l["CONCEPTO"]), imp.get(cod, ("", 0.0))[1] + pct)
                 if abs(base - (va_usd + der_rg + importe_te)) > 1:
                     avisos.append(f"Ítem {item}: la base de '{l['CONCEPTO']}' no es valor en aduana + "
                                   "derechos + tasa estadística. Revisar.")
@@ -151,28 +151,37 @@ def procesar_di(fuente, nombre, arancel):
             despacho=despacho, item=item, ncm=ncm, origen=i["ORIGEN"],
             fob=_num(i["VALOR FOB"]), flete=_num(i["FLETE EN DIV"]), seguro=_num(i["SEGURO EN DIV"]),
             aj_inc=_num(i.get("AJUSTE A INCLUIR")), aj_ded=_num(i.get("AJUSTE A DEDUCIR")),
-            va_usd=va_usd, die_rg=die_rg, die_acuerdo=die_co if ue else arancel.get(ncm, (0, die_rg))[1],
-            ue="SI" if ue else "NO", te=importe_te, pct_imp=pct_imp, fijos=fijos,
-            total_rg=sum(_num(l["IMPORTE"]) for l in conceptos),
-            conceptos=" + ".join(detalle)))
+            va_usd=round(va_div(i) * tc, 2), tc=tc, die_rg=die_rg, die_acuerdo=die_co if ue else arancel.get(ncm, (0, die_rg))[1],
+            ue="SI" if ue else "NO", te=importe_te, imp=imp, fijos=fijos,
+            total_rg=sum(_num(l["IMPORTE"]) for l in conceptos)))
 
     for f in filas:
         die = f["die_acuerdo"] if f["ue"] == "SI" else f["die_rg"]
         der = round(f["va_usd"] * die, 2)
         base_iva = f["va_usd"] + der + f["te"]
-        f["total_co"] = der + f["te"] + round(base_iva * f["pct_imp"], 2) + f["fijos"]
+        f["total_co"] = der + f["te"] + sum(round(base_iva * p, 2) for _, p in f["imp"].values()) + f["fijos"]
 
-    rg = sum(_num(t["DOLARES"]) for t in total)
-    suma_items = sum(f["total_rg"] for f in filas)
-    otros_op = round(rg - suma_items, 2)
-    if abs(otros_op) <= 1:  # diferencia de redondeo
-        otros_op = 0.0
-    else:
-        avisos.append(f"'Liquidación total' difiere de la suma de ítems en USD {otros_op:,.2f} "
-                      "(conceptos a nivel despacho). Se sumó igual en RG y CO.")
+    # 'Liquidación total': Ingresos Brutos viene abierto por jurisdicción (429 y 450 a 472)
+    codigos = {c for f in filas for c in f["imp"]}
+    liq_rg = []
+    for t in total:
+        cod = str(t["CONCEPTO"]).split(" - ")[0].strip()
+        if cod in ("010", "011") or cod in codigos:
+            grupo = cod
+        elif "900" in codigos and (cod == "429" or (cod.isdigit() and 450 <= int(cod) <= 472)):
+            grupo = "900"
+        else:
+            grupo = "OTROS"
+        liq_rg.append((str(t["CONCEPTO"]), _num(t["DOLARES"]), grupo))
+
+    rg = sum(v for _, v, _ in liq_rg)
+    otros_op = round(sum(v for _, v, g in liq_rg if g == "OTROS"), 2)
+    if otros_op:
+        avisos.append(f"'Liquidación total' tiene USD {otros_op:,.2f} en conceptos a nivel despacho. "
+                      "Se sumaron igual en RG y CO.")
     co = sum(f["total_co"] for f in filas) + otros_op
     return dict(despacho=despacho, interno=caratula.get("INTERNO"), empresa=caratula.get("EMPRESA"),
-                referencia=caratula.get("REFERENCIA"), tc=tc, filas=filas, otros=otros_op,
+                referencia=caratula.get("REFERENCIA"), tc=tc, filas=filas, otros=otros_op, liq_rg=liq_rg,
                 rg=round(rg, 2), co=round(co, 2), ahorro=round(rg - co, 2),
                 avisos=list(dict.fromkeys(avisos)))
 
@@ -180,7 +189,8 @@ def procesar_di(fuente, nombre, arancel):
 def generar_excel(ops, anio):
     wb = openpyxl.Workbook()
     normal, negrita = Font(name="Arial"), Font(name="Arial", bold=True)
-    azul = Font(name="Arial", color="0000FF")
+    azul, chica = Font(name="Arial", color="0000FF"), Font(name="Arial", italic=True, size=9)
+    blanca = Font(name="Arial", bold=True, color="FFFFFF")
     fondo = PatternFill("solid", fgColor="1F3864")
     amarillo = PatternFill("solid", fgColor="FFF2CC")
     lado = Side(style="thin", color="BFBFBF")
@@ -194,80 +204,198 @@ def generar_excel(ops, anio):
             x.number_format = fmt
         return x
 
-    def encabezado(ws, titulos, anchos):
-        for c, (t, a) in enumerate(zip(titulos, anchos), 1):
-            x = celda(ws, 1, c, t, font=Font(name="Arial", bold=True, color="FFFFFF"))
+    def encabezado(ws, fila, titulos):
+        for c, t in enumerate(titulos, 1):
+            x = celda(ws, fila, c, t, font=blanca)
             x.fill = fondo
             x.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+
+    def anchos(ws, lista):
+        for c, a in enumerate(lista, 1):
             ws.column_dimensions[get_column_letter(c)].width = a
-        ws.row_dimensions[1].height = 32
-        ws.freeze_panes = "B2"
 
     res = wb.active
     res.title = "Resumen"
     det = wb.create_sheet("Detalle")
-    av = wb.create_sheet("Avisos")
+    ara = wb.create_sheet(f"Arancel {anio}")
+    liq = wb.create_sheet("Liquidacion RG")
+    av = wb.create_sheet("Avisos") if any(o["avisos"] for o in ops) else None
+    filas = [f for o in ops for f in o["filas"]]
 
-    encabezado(det, ["Despacho", "Ítem", "NCM", "Origen", "FOB (div)", "Flete (div)", "Seguro (div)",
-                     "Aj. incluir", "Aj. deducir", "Valor en aduana (div)", "Valor en aduana (USD)",
-                     "DIE RG %", f"DIE UE {anio} %", "Aplica CO (SI/NO)", "DIE aplicado %",
-                     "Derechos con CO", "Tasa estadística", "Base IVA", "% impuestos", "Impuestos",
-                     "Importes fijos", "TOTAL CON CO", "TOTAL RG", "Ahorro", "Impuestos incluidos"],
-               [18, 7, 19, 30] + [14] * 20 + [80])
+    # Arancel usado
+    encabezado(ara, 1, ["NCM", "DIE RG", f"DIE Mercosur-UE {anio}"])
+    aranceles = {}
+    for f in filas:
+        aranceles.setdefault((f["ncm"], f["die_rg"], f["die_acuerdo"]), len(aranceles) + 2)
+    for (ncm, rg_, ue_), r in aranceles.items():
+        celda(ara, r, 1, ncm, font=azul)
+        celda(ara, r, 2, rg_, PCT, azul)
+        celda(ara, r, 3, ue_, PCT, azul)
+    anchos(ara, [20, 14, 24])
+
+    # Liquidación del despacho
+    encabezado(liq, 1, ["Despacho", "Concepto", "Dólares", "Grupo"])
     r = 1
-    for op in ops:
-        for f in op["filas"]:
+    for o in ops:
+        for concepto, valor, grupo in o["liq_rg"]:
             r += 1
-            vals = [f["despacho"], f["item"], f["ncm"], f["origen"], f["fob"], f["flete"], f["seguro"],
-                    f["aj_inc"], f["aj_ded"]]
-            for c, v in enumerate(vals, 1):
-                celda(det, r, c, v, NUM if c >= 5 else None, azul)
-            celda(det, r, 10, f"=E{r}+F{r}+G{r}+H{r}-I{r}", NUM)
-            celda(det, r, 11, f["va_usd"], NUM, azul)
-            celda(det, r, 12, f["die_rg"], PCT, azul)
-            celda(det, r, 13, f["die_acuerdo"], PCT, azul)
-            celda(det, r, 14, f["ue"], font=azul).fill = amarillo
-            celda(det, r, 15, f'=IF(N{r}="SI",MIN(L{r},M{r}),L{r})', PCT)
-            celda(det, r, 16, f"=ROUND(K{r}*O{r},2)", NUM)
-            celda(det, r, 17, f["te"], NUM, azul)
-            celda(det, r, 18, f"=K{r}+P{r}+Q{r}", NUM)
-            celda(det, r, 19, f["pct_imp"], "0.0000%", azul)
-            celda(det, r, 20, f"=ROUND(R{r}*S{r},2)", NUM)
-            celda(det, r, 21, f["fijos"], NUM, azul)
-            celda(det, r, 22, f"=P{r}+Q{r}+T{r}+U{r}", NUM)
-            celda(det, r, 23, f["total_rg"], NUM, azul)
-            celda(det, r, 24, f"=W{r}-V{r}", NUM)
-            celda(det, r, 25, f["conceptos"])
-    ult = r
-    det.auto_filter.ref = f"A1:Y{ult}"
+            celda(liq, r, 1, o["despacho"], font=azul)
+            celda(liq, r, 2, concepto, font=azul)
+            celda(liq, r, 3, valor, NUM, azul)
+            celda(liq, r, 4, grupo, font=azul)
+    ult_liq = r
+    anchos(liq, [20, 36, 16, 10])
 
-    encabezado(res, ["Despacho", "Interno", "Importador", "Referencia", "Tipo de cambio a USD",
-                     "Conceptos a nivel despacho (USD)", "Total RG (USD)", "Total con CO (USD)",
-                     "Ahorro (USD)"], [20, 12, 32, 45, 14, 18, 18, 18, 16])
-    for n, op in enumerate(ops, 2):
-        vals = [op["despacho"], op["interno"], op["empresa"], op["referencia"], op["tc"], op["otros"]]
-        for c, v in enumerate(vals, 1):
-            x = celda(res, n, c, v, "0.000000" if c == 5 else NUM if c == 6 else None)
-            x.alignment = Alignment(vertical="top", wrap_text=c == 4)
-        celda(res, n, 7, op["rg"], NUM, azul)
-        celda(res, n, 8, f"=SUMIF(Detalle!$A$2:$A${ult},A{n},Detalle!$V$2:$V${ult})+F{n}", NUM)
-        celda(res, n, 9, f"=G{n}-H{n}", NUM).fill = amarillo
-    t = len(ops) + 2
-    celda(res, t, 1, "TOTAL", font=negrita)
-    for c in (7, 8, 9):
-        l = get_column_letter(c)
-        celda(res, t, c, f"=SUM({l}2:{l}{t - 1})", NUM, negrita)
-    nota = res.cell(t + 2, 1, f"Arancel del acuerdo año {anio}. Beneficio solo para orígenes UE "
-                              "(editable en Detalle, columna 'Aplica CO'). RG según 'Liquidación total'.")
-    nota.font = Font(name="Arial", italic=True, size=9)
+    # Detalle
+    conceptos = {}
+    for f in filas:
+        for cod, (nombre, _) in f["imp"].items():
+            conceptos.setdefault(cod, nombre)
+    cortos = {"415": "IVA", "900": "IIBB"}
+    nombre_de = {c: cortos.get(c, n.split(" - ", 1)[-1]) for c, n in conceptos.items()}
+    ajustes = any(f["aj_inc"] or f["aj_ded"] for f in filas)
+    fijos = any(f["fijos"] for f in filas)
 
-    encabezado(av, ["Despacho", "Aviso"], [20, 120])
-    n = 1
-    for op in ops:
-        for a in op["avisos"]:
-            n += 1
-            celda(av, n, 1, op["despacho"])
-            celda(av, n, 2, a)
+    cols = ["Despacho", "Ítem", "NCM", "Origen", "FOB (div)", "Flete (div)", "Seguro (div)"]
+    if ajustes:
+        cols += ["Aj. incluir", "Aj. deducir"]
+    cols += ["Valor en aduana (div)", "Tipo de cambio", "Valor en aduana (USD)", "DIE RG %", f"DIE UE {anio} %",
+             "Aplica CO (SI/NO)", "DIE aplicado %", "Derechos con CO", "Tasa estadística", "Base IVA"]
+    for c in conceptos:
+        cols += [f"{nombre_de[c]} %", nombre_de[c]]
+    if fijos:
+        cols += ["Importes fijos"]
+    cols += ["TOTAL CON CO", "TOTAL RG (ítem)", "Ahorro"]
+    L = {t: get_column_letter(i) for i, t in enumerate(cols, 1)}
+    encabezado(det, 1, cols)
+    anchos(det, [18, 7, 19, 30] + [14] * (len(cols) - 4))
+    det.row_dimensions[1].height = 32
+    det.freeze_panes = "E2"
+
+    for r, f in enumerate(filas, 2):
+        def pone(titulo, v, fmt=NUM, font=normal, r=r):
+            return celda(det, r, cols.index(titulo) + 1, v, fmt, font)
+
+        def ref(titulo, r=r):
+            return f"{L[titulo]}{r}"
+
+        fila_ar = aranceles[(f["ncm"], f["die_rg"], f["die_acuerdo"])]
+        pone("Despacho", f["despacho"], None, azul)
+        pone("Ítem", f["item"], None, azul)
+        pone("NCM", f["ncm"], None, azul)
+        pone("Origen", f["origen"], None, azul)
+        pone("FOB (div)", f["fob"], font=azul)
+        pone("Flete (div)", f["flete"], font=azul)
+        pone("Seguro (div)", f["seguro"], font=azul)
+        va = f"={ref('FOB (div)')}+{ref('Flete (div)')}+{ref('Seguro (div)')}"
+        if ajustes:
+            pone("Aj. incluir", f["aj_inc"], font=azul)
+            pone("Aj. deducir", f["aj_ded"], font=azul)
+            va += f"+{ref('Aj. incluir')}-{ref('Aj. deducir')}"
+        pone("Valor en aduana (div)", va)
+        pone("Tipo de cambio", f["tc"], "0.000000", azul)
+        pone("Valor en aduana (USD)", f"=ROUND({ref('Valor en aduana (div)')}*{ref('Tipo de cambio')},2)")
+        pone("DIE RG %", f"='{ara.title}'!B{fila_ar}", PCT)
+        pone(f"DIE UE {anio} %", f"='{ara.title}'!C{fila_ar}", PCT)
+        pone("Aplica CO (SI/NO)", f["ue"], None, azul).fill = amarillo
+        pone("DIE aplicado %",
+             f'=IF({ref("Aplica CO (SI/NO)")}="SI",MIN({ref("DIE RG %")},{ref(f"DIE UE {anio} %")}),{ref("DIE RG %")})', PCT)
+        pone("Derechos con CO", f"=ROUND({ref('Valor en aduana (USD)')}*{ref('DIE aplicado %')},2)")
+        pone("Tasa estadística", f["te"], font=azul)
+        pone("Base IVA", f"={ref('Valor en aduana (USD)')}+{ref('Derechos con CO')}+{ref('Tasa estadística')}")
+        total = [ref("Derechos con CO"), ref("Tasa estadística")]
+        for c in conceptos:
+            n = nombre_de[c]
+            pone(f"{n} %", f["imp"].get(c, ("", 0.0))[1], "0.0000%", azul)
+            pone(n, f"=ROUND({ref('Base IVA')}*{ref(n + ' %')},2)")
+            total.append(ref(n))
+        if fijos:
+            pone("Importes fijos", f["fijos"], font=azul)
+            total.append(ref("Importes fijos"))
+        pone("TOTAL CON CO", "=" + "+".join(total))
+        pone("TOTAL RG (ítem)", f["total_rg"], font=azul)
+        pone("Ahorro", f"={ref('TOTAL RG (ítem)')}-{ref('TOTAL CON CO')}")
+    ult = len(filas) + 1
+    det.auto_filter.ref = f"A1:{L['Ahorro']}{ult}"
+    celda(det, ult + 1, 1, "TOTAL", font=negrita)
+    for t in cols[4:]:
+        if not t.endswith("%") and t not in ("Aplica CO (SI/NO)", "Tipo de cambio"):
+            celda(det, ult + 1, cols.index(t) + 1, f"=SUM({L[t]}2:{L[t]}{ult})", NUM, negrita)
+
+    # Resumen: un bloque por operación
+    res["A1"] = f"Comparativo Régimen General vs. CO Acuerdo Mercosur - UE (arancel {anio})"
+    res["A1"].font = Font(name="Arial", bold=True, size=14)
+    anchos(res, [34, 22, 20, 18])
+    r, totales = 3, []
+    for o in ops:
+        for etiqueta, valor in [("Despacho", o["despacho"]), ("Interno", o["interno"]),
+                                ("Importador", o["empresa"]), ("Referencia", o["referencia"])]:
+            celda(res, r, 1, etiqueta, font=negrita)
+            res.merge_cells(start_row=r, start_column=2, end_row=r, end_column=4)
+            celda(res, r, 2, valor).alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+            if etiqueta == "Referencia":
+                res.row_dimensions[r].height = 15 * (len(str(valor or "")) // 65 + 1)
+            r += 1
+        fila_desp = r - 4
+        celda(res, r, 1, "Tipo de cambio a USD", font=negrita)
+        celda(res, r, 2, o["tc"], "0.000000", azul)
+        r += 2
+        encabezado(res, r, ["Concepto (USD)", "Régimen General", "Con CO", "Ahorro"])
+        r += 1
+        inicio = r
+
+        def rg(grupo, d=fila_desp):
+            return (f"=SUMIFS('Liquidacion RG'!$C$2:$C${ult_liq},'Liquidacion RG'!$A$2:$A${ult_liq},$B${d},"
+                    f"'Liquidacion RG'!$D$2:$D${ult_liq},\"{grupo}\")")
+
+        def co(titulo, d=fila_desp):
+            return f"=SUMIF(Detalle!$A$2:$A${ult},$B${d},Detalle!${L[titulo]}$2:${L[titulo]}${ult})"
+
+        lineas = [("Derechos de importación", rg("010"), co("Derechos con CO")),
+                  ("Tasa de estadística", rg("011"), co("Tasa estadística"))]
+        for c, nombre in conceptos.items():
+            etiqueta = {"415": "IVA", "900": "Ingresos Brutos"}.get(c, nombre_de[c])
+            lineas.append((etiqueta, rg(c), co(nombre_de[c])))
+        if o["otros"] or any(f["fijos"] for f in o["filas"]):
+            y = rg("OTROS")
+            if fijos:
+                z = y[1:] + "+" + co("Importes fijos")[1:]
+                lineas.append(("Otros conceptos", "=" + z, "=" + z))
+            else:
+                lineas.append(("Otros conceptos", y, y))
+        for etiqueta, a, b in lineas:
+            celda(res, r, 1, etiqueta)
+            celda(res, r, 2, a, NUM)
+            celda(res, r, 3, b, NUM)
+            celda(res, r, 4, f"=B{r}-C{r}", NUM)
+            r += 1
+        celda(res, r, 1, "TOTAL A PAGAR", font=negrita)
+        for c in (2, 3, 4):
+            l = get_column_letter(c)
+            celda(res, r, c, f"=SUM({l}{inicio}:{l}{r - 1})", NUM, negrita).fill = amarillo
+        totales.append(r)
+        r += 3
+
+    if len(ops) > 1:
+        encabezado(res, r, ["Total de todas las operaciones (USD)", "Régimen General", "Con CO", "Ahorro"])
+        celda(res, r + 1, 1, f"{len(ops)} despachos", font=negrita)
+        for c in (2, 3, 4):
+            l = get_column_letter(c)
+            celda(res, r + 1, c, "=" + "+".join(f"{l}{t}" for t in totales), NUM, negrita).fill = amarillo
+        r += 3
+
+    res.cell(r - 1, 1, "Beneficio solo para orígenes UE (editable en Detalle, columna 'Aplica CO'). "
+                       "NCM excluidas tributan el arancel general.").font = chica
+
+    if av:
+        encabezado(av, 1, ["Despacho", "Aviso"])
+        anchos(av, [20, 120])
+        n = 1
+        for o in ops:
+            for a in o["avisos"]:
+                n += 1
+                celda(av, n, 1, o["despacho"])
+                celda(av, n, 2, a)
 
     for ws in wb:
         ws.page_setup.orientation = "landscape"
